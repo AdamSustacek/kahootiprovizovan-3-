@@ -2654,6 +2654,7 @@ function openRoom() {
   H.peer.on("disconnected", () => { if (!H.peer.destroyed) H.peer.reconnect(); });
   H.peer.on("error", e => {
     if (e.type === "unavailable-id") { H.peer.destroy(); openRoom(); }
+    else if (e.type === "peer-unavailable") return;   // jeden telefon to vzdal nebo zkouší znovu, hry se to netýká
     else $("lobbyInfo").textContent = "Problém se spojením (" + e.type + "). Zkontrolujte internet.";
   });
 }
