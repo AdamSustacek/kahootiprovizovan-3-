@@ -2630,6 +2630,7 @@ function host() {
   show("lobby");
   openRoom();
   setInterval(checkAlive, 2000);
+  keepAwake();
   addEventListener("beforeunload", e => e.preventDefault());   // obnovení stránky by hru smazalo
 }
 
@@ -2678,6 +2679,7 @@ function accept(conn) {
       renderLobby();
     } else if (player && player.conn === conn) {
       player.seen = Date.now(); player.online = true;
+      if (m.t === "ping") conn.send({ t: "pong" });
       if (m.t === "answer" && m.q === H.index) answer(player, m.c);
     }
   });
@@ -2689,7 +2691,7 @@ function online() { return [...H.players.values()].filter(p => p.online); }
 function checkAlive() {
   let changed = false;
   H.players.forEach(p => {
-    const on = p.conn.open && Date.now() - p.seen < 10000;
+    const on = p.conn.open && Date.now() - p.seen < 20000;
     if (on !== p.online) { p.online = on; changed = true; }
   });
   if (changed) { renderLobby(); maybeReveal(); }
@@ -2890,12 +2892,33 @@ function join(e) {
   $("err").textContent = "Připojuji…";
   connect();
   clearInterval(P.timer);
-  P.timer = setInterval(() => {
-    if (P.conn?.open) P.conn.send({ t: "ping" });
-    if (P.joined && (!P.conn?.open || Date.now() - P.seen > 12000)) { offline(); connect(); }
-    else if (P.conn?.open && Date.now() - P.seen > 6000) P.conn.send({ t: "join", id: P.id, name: P.name });
-  }, 3000);
+  P.timer = setInterval(watchdog, 3000);
+  keepAwake();
 }
+
+function watchdog() {
+  if (document.hidden) return;              // zamčený telefon: počkáme, až se probudí
+  if (P.conn?.open) P.conn.send({ t: "ping" });
+  if (!P.joined) return;
+  const alive = P.conn?.open && Date.now() - P.seen < 15000;
+  // nový pokus nejdřív po 12 s, jinak by se na pomalé síti rušil sám
+  if (!alive && Date.now() - P.tried > Math.min(12000 + 6000 * (P.fails || 0), 30000)) {
+    P.fails = (P.fails || 0) + 1; offline(); connect();
+  }
+}
+
+/* obrazovka nezhasne, takže se telefon ani počítač během hry neuspí */
+async function keepAwake() {
+  try { await navigator.wakeLock?.request("screen"); } catch {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  if (H.peer || P.peer) keepAwake();
+  if (P.peer && P.joined && P.conn?.open) {   // po probuzení dáme spojení chvíli na odpověď
+    P.seen = Date.now() - 8000;
+    P.conn.send({ t: "ping" });
+  }
+});
 
 function fail(text) {
   clearInterval(P.timer);
@@ -2907,6 +2930,8 @@ function fail(text) {
 
 function connect(tries = 1) {
   P.peer?.destroy();
+  P.conn = null;
+  P.tried = Date.now();
   const peer = P.peer = new Peer(peerOpts());
   P.seen = Date.now();
   peer.on("open", () => {
@@ -2922,7 +2947,7 @@ function connect(tries = 1) {
     if (peer !== P.peer || P.joined) return;
     if (tries < 3) connect(tries + 1);   // zaseknuté spojení zkusíme navázat znovu
     else fail("Připojení trvá moc dlouho. Zkus jinou Wi-Fi nebo mobilní data.");
-  }, 8000);
+  }, 4000 + tries * 5000);             // každý další pokus dostane víc času
 }
 
 function screen(icon, title, text) {
@@ -2939,6 +2964,7 @@ function onState(m) {
   if (m.t === "no") return fail(m.why);
   if (m.t !== "state") return;
   P.joined = true;
+  P.fails = 0;
   $("err").textContent = "";
 
   const top = el("div", "me");
